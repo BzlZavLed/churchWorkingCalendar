@@ -42,6 +42,23 @@ class AttendanceServicesTest extends TestCase {
   $this->getJson($url.'/status')->assertOk()->assertJsonCount(0,'services');
   $this->patchJson('/api/attendance/sessions/'.$sessions[0]['id'],['open'=>true])->assertUnprocessable();
  }
+ public function test_single_service_can_open_now_outside_its_scheduled_day(): void {
+  $this->travelTo(\Carbon\CarbonImmutable::parse('2026-11-26 02:30','UTC'));
+  $church=Church::create(['name'=>'Manual opening']);
+  Sanctum::actingAs(User::factory()->create(['church_id'=>$church->id,'role'=>'secretary']));
+  $service=$this->postJson('/api/attendance/services',[
+   'name'=>'Friday','weekday'=>5,'start_time'=>'19:30','end_time'=>'21:00','active'=>true,
+  ])->assertCreated()->json('id');
+  $request=['service_ids'=>[$service],'timezone'=>'America/New_York','date'=>'2026-11-25'];
+  $this->postJson('/api/attendance/sessions',$request)->assertUnprocessable();
+  $response=$this->postJson('/api/attendance/sessions',$request+['manual'=>true])->assertOk();
+  $session=AttendanceSession::findOrFail($response->json('sessions.0.id'));
+  $this->assertSame('2026-11-25',$session->service_date);
+  $this->assertSame(now()->toIso8601String(),$session->starts_at->toIso8601String());
+  $this->assertSame(now()->addMinutes(90)->toIso8601String(),$session->ends_at->toIso8601String());
+  $this->getJson('/api/public/churches/'.$church->id.'/attendance/status')
+   ->assertOk()->assertJsonPath('services.0.name','Friday');
+ }
  public function test_service_management_is_scoped_and_requires_management_capability(): void {
   $church=Church::create(['name'=>'One']);$other=Church::create(['name'=>'Two']);
   Sanctum::actingAs(User::factory()->create(['church_id'=>$church->id,'role'=>'secretary']));

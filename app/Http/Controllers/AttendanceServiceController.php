@@ -25,8 +25,10 @@ class AttendanceServiceController extends Controller {
   $model->fill($data)->save();return $model;
  }
  public function open(Request $r) {
-  $id=$this->church($r,true);$data=$r->validate(['service_ids'=>'required|array|min:1|max:20','service_ids.*'=>'required|integer|distinct','timezone'=>'required|timezone','date'=>'required|date_format:Y-m-d']);
-  return DB::transaction(function()use($r,$id,$data){
+  $id=$this->church($r,true);$data=$r->validate(['service_ids'=>'required|array|min:1|max:20','service_ids.*'=>'required|integer|distinct','timezone'=>'required|timezone','date'=>'required|date_format:Y-m-d','manual'=>'sometimes|boolean']);
+  $manual=(bool)($data['manual']??false);
+  abort_if($manual && count($data['service_ids'])!==1,422,'Select one service for manual opening.');
+  return DB::transaction(function()use($r,$id,$data,$manual){
    Church::whereKey($id)->lockForUpdate()->firstOrFail();
    $today=now($data['timezone']);abort_unless($today->toDateString()===$data['date'],422,'Open attendance for today only.');
    abort_if(app(AttendanceSessions::class)->available($id)->isNotEmpty(),409,'Close the open attendance block before opening another.');
@@ -34,8 +36,13 @@ class AttendanceServiceController extends Controller {
    abort_unless($services->count()===count($data['service_ids']),422,'Select active services in this church.');
    $batch=(string)Str::uuid();$created=[];
    foreach($services as $service){
-    abort_unless($service->weekday===$today->dayOfWeek,422,'Selected service does not occur on this weekday.');
+    abort_unless($manual || $service->weekday===$today->dayOfWeek,422,'Selected service does not occur on this weekday.');
     $start=CarbonImmutable::parse($data['date'].' '.$service->start_time,$data['timezone'])->utc();$end=CarbonImmutable::parse($data['date'].' '.$service->end_time,$data['timezone'])->utc();
+    if($manual){
+     $duration=CarbonImmutable::parse($service->start_time,'UTC')->diffInSeconds(CarbonImmutable::parse($service->end_time,'UTC'));
+     $start=$today->toImmutable()->utc();
+     $end=$start->addSeconds($duration);
+    }
     abort_unless($end->gt(now()),422,'This service has already ended.');
     abort_if(AttendanceSession::where('attendance_service_id',$service->id)->where('service_date',$data['date'])->exists(),409,'This service has already been opened today. Use its reopen button.');
     $created[]=AttendanceSession::create(['church_id'=>$id,'attendance_service_id'=>$service->id,'batch_id'=>$batch,'name'=>$service->name,'service_date'=>$data['date'],'timezone'=>$data['timezone'],'starts_at'=>$start,'ends_at'=>$end,'opened_at'=>now(),'opened_by'=>$r->user()->id]);
